@@ -329,11 +329,11 @@ export async function createStore() {
     // Random key material for signing logins and form tokens. Created once, in a transaction
     // so two servers can't each make their own. `fresh` re-reads it, to notice a rotation.
     async serverSecret({ fresh } = {}) {
-      if (fresh && secretCache) {
-        const key = (await db.get('site/secret'))?.key;
-        if (key) secretCache = Promise.resolve(key);
+      if (fresh || !secretCache) {
+        const doc = await db.get('site/secret');
+        if (doc?.key) secretCache = Promise.resolve({ key: doc.key, revoked: JSON.parse(doc.revoked || '{}') });
       }
-      secretCache ||= randomOnce('site/secret', 'key', 32);
+      secretCache ||= randomOnce('site/secret', 'key', 32).then((key) => ({ key, revoked: {} }));
       return secretCache.catch((err) => { secretCache = null; throw err; });
     },
 
@@ -341,8 +341,18 @@ export async function createStore() {
     async rotateSecret() {
       const key = crypto.randomBytes(32).toString('hex');
       await db.commit([{ set: 'site/secret', data: { key } }]);
-      secretCache = Promise.resolve(key);
+      secretCache = Promise.resolve({ key, revoked: {} });
       return key;
+    },
+
+    async revoke(id, exp) {
+      await db.transaction(async (t) => {
+        const doc = await t.get('site/secret');
+        const all = { ...JSON.parse(doc?.revoked || '{}'), [id]: exp };
+        const live = Object.fromEntries(Object.entries(all).filter(([, at]) => at > Date.now()));
+        t.set('site/secret', { ...doc, revoked: JSON.stringify(live) });
+      });
+      secretCache = null;
     },
 
     // ---------- comments ----------

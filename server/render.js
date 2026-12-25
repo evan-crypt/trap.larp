@@ -51,8 +51,9 @@ export function renderProfile(cfg, { origin, views, discord, preview, authed }) 
 
   // Blocked comment words stay on the server; visitors shouldn't see (or learn to dodge) them.
   const { blocked, ...comments } = cfg.comments;
+  const { offset, ...viewSettings } = cfg.views;
   const boot = {
-    config: { ...cfg, comments },
+    config: { ...cfg, comments, views: viewSettings },
     views,
     discord: discord || null,
     preview: Boolean(preview),

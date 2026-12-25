@@ -1,15 +1,15 @@
-// Visitor comments: one per IP, 200 characters, an optional PNG/JPEG/WebP picture up to 3 MB.
+// Visitor comments: one per IP, 200 characters, an optional PNG/JPEG/WebP picture up to 512 KB.
 // Everything a visitor sends is checked here; the page only ever shows it as plain text.
 import crypto from 'node:crypto';
 import express from 'express';
 import { store } from './store/index.js';
 import { ipKey } from './analytics.js';
-import { sign, isAuthed } from './auth.js';
+import { sign, sameSig, isAuthed } from './auth.js';
 import { allow } from './limits.js';
 import { wordMatcher, handleKey } from './textfold.js';
 
 export const MAX_TEXT = 200;
-export const MAX_AVATAR_BYTES = 3 * 1024 * 1024;
+export const MAX_AVATAR_BYTES = 512 * 1024;
 const MAX_AVATAR_SIDE = 2048;
 const PAGE = 20;
 
@@ -44,6 +44,32 @@ async function listPage(before) {
   if (pages.size > 200) pages.clear();
   pages.set(key, { value, at: Date.now() });
   return value;
+}
+
+const PIC_TTL = 10 * 60e3;
+const PIC_BYTES = 32 * 1024 * 1024;
+const pics = new Map();
+let picBytes = 0;
+function dropPic(name) {
+  picBytes -= pics.get(name)?.size || 0;
+  pics.delete(name);
+}
+function getPic(name) {
+  const hit = pics.get(name);
+  if (hit && Date.now() - hit.at < PIC_TTL) return hit.data;
+  dropPic(name);
+  const rec = { at: Date.now(), size: 0, data: store.getAvatar(name) };
+  pics.set(name, rec);
+  rec.data.then((buf) => {
+    if (pics.get(name) !== rec) return;
+    rec.size = buf?.length || 0;
+    picBytes += rec.size;
+    for (const old of pics.keys()) {
+      if (picBytes <= PIC_BYTES && pics.size <= 1000) break;
+      dropPic(old);
+    }
+  }, () => { if (pics.get(name) === rec) dropPic(name); });
+  return rec.data;
 }
 
 // ---------- text ----------
@@ -135,7 +161,9 @@ const ipHash = async (ip) => crypto.createHash('sha256').update(`${await store.c
 
 // Picture addresses carry a short signature (keyed with the comment salt, which never changes),
 // so made-up picture names are turned away without a database read.
-const avatarSig = (salt, name) => crypto.createHmac('sha256', salt).update(`avatar|${name}`).digest('base64url').slice(0, 16);
+const shortSig = (salt, value) => crypto.createHmac('sha256', salt).update(value).digest('base64url').slice(0, 16);
+const avatarSig = (salt, name) => shortSig(salt, `avatar|${name}`);
+const pageSig = (salt, at) => shortSig(salt, `page|${at}`);
 async function publicMapper() {
   const salt = await store.commentSalt();
   return (c) => ({ id: c.id, at: c.at, username: c.username, name: c.name, text: c.text, avatar: c.avatar ? `/api/comments/avatar/${avatarSig(salt, c.avatar)}/${c.avatar}` : null });
@@ -164,9 +192,17 @@ publicComments.get('/', wrap(async (req, res) => {
   const ip = ipKey(req.ip);
   const ok = allow('comments', ip, ...LIMITS.list);
   if (!ok.ok) return deny(res, 429, 'Slow down a little.', ok.retryIn);
-  const before = Number(req.query.before) || undefined;
+  const salt = await store.commentSalt();
+  let before;
+  if (req.query.before) {
+    const [at, sig] = String(req.query.before).split('.');
+    if (!sameSig(sig, pageSig(salt, at))) return deny(res, 400, 'Reload the page to see more comments.');
+    before = Number(at);
+  }
   const [page, mine, toPublic] = await Promise.all([listPage(before), hasCommented(await ipHash(ip)), publicMapper()]);
-  res.json({ comments: page.comments.map(toPublic), more: page.more, canPost: !mine, token: tokenFor(ip) });
+  const last = page.comments.at(-1)?.at;
+  const next = page.more ? `${last}.${pageSig(salt, last)}` : null;
+  res.json({ comments: page.comments.map(toPublic), more: page.more, next, canPost: !mine, token: tokenFor(ip) });
 }));
 
 publicComments.get('/avatar/:sig/:name', wrap(async (req, res) => {
@@ -176,9 +212,8 @@ publicComments.get('/avatar/:sig/:name', wrap(async (req, res) => {
   if (!allow('comment-pictures', ipKey(req.ip), ...LIMITS.pictures).ok) return res.status(429).end();
   const { sig, name } = req.params;
   if (!validAvatar(name)) return res.status(404).end();
-  const expected = avatarSig(await store.commentSalt(), name);
-  if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return res.status(404).end();
-  const buf = await store.getAvatar(name);
+  if (!sameSig(sig, avatarSig(await store.commentSalt(), name))) return res.status(404).end();
+  const buf = await getPic(name);
   if (!buf) return res.status(404).end();
   res.set({
     'Content-Type': AVATAR_TYPES[name.split('.').pop()],
@@ -204,7 +239,7 @@ function postGate(req, res, next) {
   next();
 }
 
-publicComments.post('/', postGate, express.json({ limit: '4500kb' }), wrap(async (req, res) => {
+publicComments.post('/', postGate, express.json({ limit: '800kb' }), wrap(async (req, res) => {
   const ip = ipKey(req.ip);
   const body = req.body || {};
   if (body.homepage) return deny(res, 400, 'Could not post.'); // honeypot field real visitors never see
@@ -233,7 +268,7 @@ publicComments.post('/', postGate, express.json({ limit: '4500kb' }), wrap(async
   let avatar = null;
   if (body.avatar) {
     const buf = Buffer.from(String(body.avatar), 'base64');
-    if (buf.length > MAX_AVATAR_BYTES) return deny(res, 400, 'Pictures can be at most 3 MB.');
+    if (buf.length > MAX_AVATAR_BYTES) return deny(res, 400, 'Pictures can be at most 512 KB.');
     const img = sniffImage(buf);
     if (!img) return deny(res, 400, 'Pictures must be PNG, JPEG or WebP (no GIFs, animations or videos).');
     if (!img.width || !img.height || img.width > MAX_AVATAR_SIDE || img.height > MAX_AVATAR_SIDE) return deny(res, 400, `Pictures can be at most ${MAX_AVATAR_SIDE}×${MAX_AVATAR_SIDE} pixels.`);
@@ -285,7 +320,10 @@ adminComments.post('/handles', wrap(async (req, res) => {
 adminComments.delete('/:id', wrap(async (req, res) => {
   if (!/^[\w-]{12}$/.test(req.params.id)) return res.status(400).json({ error: 'Bad id.' });
   const removed = await store.removeComment(req.params.id);
-  if (removed?.avatar) await store.removeAvatar(removed.avatar);
+  if (removed?.avatar) {
+    dropPic(removed.avatar);
+    await store.removeAvatar(removed.avatar);
+  }
   forget();
   res.json({ ok: Boolean(removed) });
 }));
