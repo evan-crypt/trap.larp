@@ -5,11 +5,14 @@ import { ipKey } from './analytics.js';
 import { allow } from './limits.js';
 
 const COOKIE = 'tl_session';
+const DEVICE = 'tl_device';
+const DEVICE_DAYS = 365;
 
 // The signing key mixes a random secret kept in storage with the password. Without it, a session
 // cookie or a comment form token (which anyone can get) would let someone test password guesses
 // offline. Changing DASHBOARD_PASSWORD or SESSION_SECRET still signs everyone out.
 let secret = null;
+let revoked = new Map();
 let ready = null;
 let loadedAt = 0;
 let refreshing = null;
@@ -20,7 +23,8 @@ const load = (fresh) => {
   const gen = generation;
   return store.serverSecret({ fresh }).then((s) => {
     if (gen !== generation) return;
-    secret = derive(s);
+    secret = derive(s.key);
+    revoked = new Map(Object.entries(s.revoked));
     loadedAt = Date.now();
   });
 };
@@ -57,32 +61,61 @@ export function parseCookies(req) {
   return out;
 }
 
-export function isAuthed(req) {
-  if (!DASHBOARD_PASSWORD || !secret) return false;
-  const raw = parseCookies(req)[COOKIE];
-  if (!raw) return false;
-  const [payload, sig] = raw.split('.');
-  if (!payload || !sig) return false;
-  const expected = hmac(payload);
-  if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
+export function sameSig(given, expected) {
+  const a = Buffer.from(String(given || ''));
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function getSession(req) {
+  if (!DASHBOARD_PASSWORD || !secret) return null;
+  const [payload, sig] = String(parseCookies(req)[COOKIE] || '').split('.');
+  if (!payload || !sameSig(sig, hmac(payload))) return null;
   try {
-    const { exp } = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    return Number(exp) > Date.now();
+    const s = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    return Number(s.exp) > Date.now() && !revoked.has(s.n) ? s : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export const isAuthed = (req) => Boolean(getSession(req));
+
+function getDevice(req) {
+  if (!secret) return null;
+  const [id, sig] = String(parseCookies(req)[DEVICE] || '').split('.');
+  return id && sameSig(sig, hmac(`device|${id}`)) ? id : null;
+}
+
+function addCookie(req, res, name, value, days) {
+  res.append('Set-Cookie', `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${days * 86400}${req.secure ? '; Secure' : ''}`);
+}
+
+// Skips the site limit
+export function setDevice(req, res) {
+  const id = getDevice(req) || crypto.randomBytes(12).toString('hex');
+  addCookie(req, res, DEVICE, `${id}.${hmac(`device|${id}`)}`, DEVICE_DAYS);
 }
 
 function setSession(req, res) {
   const exp = Date.now() + SESSION_DAYS * 864e5;
   const payload = b64url(JSON.stringify({ exp, n: crypto.randomBytes(8).toString('hex') }));
-  const parts = [`${COOKIE}=${payload}.${hmac(payload)}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${SESSION_DAYS * 86400}`];
-  if (req.secure) parts.push('Secure');
-  res.setHeader('Set-Cookie', parts.join('; '));
+  addCookie(req, res, COOKIE, `${payload}.${hmac(payload)}`, SESSION_DAYS);
 }
 
-export function clearSession(req, res) {
-  res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${req.secure ? '; Secure' : ''}`);
+const clearSession = (req, res) => addCookie(req, res, COOKIE, '', 0);
+
+export async function logout(req, res) {
+  // Stops CSRF
+  if (req.get('x-trap') !== '1') return res.status(403).json({ error: 'Missing request header.' });
+  const session = getSession(req);
+  clearSession(req, res);
+  if (session) {
+    generation += 1;
+    revoked.set(session.n, session.exp);
+    await store.revoke(session.n, session.exp);
+  }
+  res.json({ ok: true });
 }
 
 // Brute-force protection: 8 attempts per 15 minutes per IP (IPv6 counted per /64, so hopping
@@ -101,21 +134,27 @@ export async function login(req, res) {
   }
   const ip = ipKey(req.ip) || 'unknown';
   const busy = (s) => res.status(429).json({ error: `Too many sign-in attempts on this site right now. Try again in ${minutes(s)} min.` });
-  if (siteLockedUntil > Date.now()) return busy((siteLockedUntil - Date.now()) / 1000);
-  const local = allow('login-ip', ip, WINDOW, PER_IP);
+  const device = getDevice(req);
+  const bucket = device ? 'login-device' : 'login';
+  const who = device || ip;
+  if (!device && siteLockedUntil > Date.now()) return busy((siteLockedUntil - Date.now()) / 1000);
+  const local = allow(`${bucket}-try`, who, WINDOW, PER_IP);
   if (!local.ok) return res.status(429).json({ error: `Too many attempts. Try again in ${minutes(local.retryIn)} min.` });
-  const mine = await store.hit('login', ip, WINDOW, PER_IP);
+  const mine = await store.hit(bucket, who, WINDOW, PER_IP);
   if (!mine.ok) return res.status(429).json({ error: `Too many attempts. Try again in ${minutes(mine.retryIn)} min.` });
-  const all = await store.hit('login-all', 'all', WINDOW, SITE_WIDE);
-  if (!all.ok) {
-    siteLockedUntil = Date.now() + all.retryIn * 1000;
-    return busy(all.retryIn);
+  if (!device) {
+    const all = await store.hit('login-all', 'all', WINDOW, SITE_WIDE);
+    if (!all.ok) {
+      siteLockedUntil = Date.now() + all.retryIn * 1000;
+      return busy(all.retryIn);
+    }
   }
   const given = sha(req.body?.password ?? '');
   if (!crypto.timingSafeEqual(given, sha(DASHBOARD_PASSWORD))) return res.status(401).json({ error: 'Wrong password.' });
   // Sign with the newest key, in case "Sign out everywhere" was used on another server.
   await load(true);
   setSession(req, res);
+  setDevice(req, res);
   res.json({ ok: true });
 }
 
@@ -124,12 +163,15 @@ export async function login(req, res) {
 export async function signOutEverywhere(req, res) {
   generation += 1;
   secret = derive(await store.rotateSecret());
+  revoked = new Map();
   loadedAt = Date.now();
   clearSession(req, res);
+  setDevice(req, res);
   res.json({ ok: true });
 }
 
-export function requireAuth(req, res, next) {
+export async function requireAuth(req, res, next) {
+  await refreshing;
   if (!isAuthed(req)) return res.status(401).json({ error: 'Not signed in.' });
   // Mutating requests must carry a custom header, which cross-site forms cannot send.
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.get('x-trap') !== '1') {

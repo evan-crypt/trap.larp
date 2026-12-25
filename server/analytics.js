@@ -6,7 +6,7 @@ import { USE_VERCEL } from './env.js';
 const BOT_RE = /bot|crawl|spider|slurp|preview|embed|facebookexternalhit|whatsapp|curl|wget|python|node-fetch|axios|headless|lighthouse|monitor/i;
 
 const day = (d = new Date()) => d.toISOString().slice(0, 10);
-const inc = (obj, key, n = 1) => { obj[key] = (obj[key] || 0) + n; };
+const inc = (obj, key, n = 1) => { obj[key] = ((Object.hasOwn(obj, key) && Number(obj[key])) || 0) + n; };
 // Like inc, but keeps only the `cap` biggest entries. Referrers come from visitors, and an
 // unbounded list could grow the stats past Firestore's 1 MB document limit and stop counting.
 function incTop(obj, key, cap) {

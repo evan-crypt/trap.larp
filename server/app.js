@@ -9,7 +9,7 @@ import compression from 'compression';
 
 import { DASHBOARD_PATH, DASHBOARD_PASSWORD, MAX_UPLOAD_MB, PUBLIC_URL, EPHEMERAL_WARNING, USE_VERCEL } from './env.js';
 import { store, setupError } from './store/index.js';
-import { isAuthed, login, clearSession, requireAuth, authReady, signOutEverywhere } from './auth.js';
+import { isAuthed, login, logout, setDevice, requireAuth, authReady, signOutEverywhere } from './auth.js';
 import { recordView, recordClick, viewCount, statsSummary, ipKey } from './analytics.js';
 import { getProfile, getInvite, inviteCode, getAppIcon, effectCatalog, findEffect, checkLanyard, isSnowflake } from './discord.js';
 import { normalizeGuns, localizeMedia, downloadToLibrary } from './importer.js';
@@ -40,6 +40,7 @@ app.use((req, res, next) => {
 });
 app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
+  if (req.secure) res.set('Strict-Transport-Security', 'max-age=31536000');
   res.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   // No other site may frame these pages (clickjacking), inject a <base> or load plugins.
   res.set('X-Frame-Options', 'SAMEORIGIN');
@@ -197,16 +198,12 @@ app.get('/api/discord/app-icon/:id', wrap(async (req, res) => {
 
 // ---------- auth + dashboard ----------
 app.post('/api/auth/login', limit('login', 60e3, 10), wrap(login));
-app.post('/api/auth/logout', (req, res) => {
-  // Same custom header as dashboard actions, so another site can't sign you out.
-  if (req.get('x-trap') !== '1') return res.status(403).json({ error: 'Missing request header.' });
-  clearSession(req, res);
-  res.json({ ok: true });
-});
+app.post('/api/auth/logout', wrap(logout));
 
 app.get(DASHBOARD_PATH, limit('page', 60e3, 120), (req, res) => {
   res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
   if (!isAuthed(req)) return res.type('html').send(renderLogin({ configured: Boolean(DASHBOARD_PASSWORD) }));
+  setDevice(req, res);
   res.type('html').send(renderDashboard({ ephemeral: EPHEMERAL_WARNING, weakPassword: DASHBOARD_PASSWORD.length < 12 }));
 });
 

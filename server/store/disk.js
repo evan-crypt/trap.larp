@@ -14,6 +14,7 @@ const META_FILE = path.join(DATA_DIR, 'media.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const COMMENTS_FILE = path.join(DATA_DIR, 'comments.json');
 const SECRET_FILE = path.join(DATA_DIR, 'secret.key');
+const REVOKED_FILE = path.join(DATA_DIR, 'revoked.json');
 const AVATAR_DIR = path.join(DATA_DIR, 'avatars');
 
 function readJson(file, fallback) {
@@ -51,6 +52,9 @@ export function createStore() {
   // Comments, newest first, plus the hashed IPs that have already commented (kept after a
   // comment is deleted, so its author can't simply post again).
   const comments = { salt: '', list: [], ips: {}, handles: {}, ...readJson(COMMENTS_FILE, {}) };
+  // No inherited keys
+  comments.ips = Object.assign(Object.create(null), comments.ips);
+  comments.handles = Object.assign(Object.create(null), comments.handles);
   const saveComments = () => writeJsonAtomic(COMMENTS_FILE, comments);
   // Handles used before handle locks existed are locked too.
   for (const c of comments.list) {
@@ -95,6 +99,7 @@ export function createStore() {
   const writeMeta = (m) => fs.writeFileSync(META_FILE, JSON.stringify(m));
 
   let secret = '';
+  let revoked = readJson(REVOKED_FILE, {});
 
   return {
     // Random key material for signing logins and form tokens, created on first use.
@@ -106,14 +111,21 @@ export function createStore() {
           fs.writeFileSync(SECRET_FILE, secret, { mode: 0o600 });
         }
       }
-      return secret;
+      return { key: secret, revoked };
     },
 
     // A new key signs everyone out ("Sign out everywhere").
     async rotateSecret() {
       secret = crypto.randomBytes(32).toString('hex');
       fs.writeFileSync(SECRET_FILE, secret, { mode: 0o600 });
+      revoked = {};
+      writeJsonAtomic(REVOKED_FILE, revoked);
       return secret;
+    },
+
+    async revoke(id, exp) {
+      revoked = Object.fromEntries(Object.entries({ ...revoked, [id]: exp }).filter(([, t]) => t > Date.now()));
+      writeJsonAtomic(REVOKED_FILE, revoked);
     },
 
     async getConfig() { return config; },

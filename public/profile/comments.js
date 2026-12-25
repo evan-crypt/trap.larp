@@ -122,7 +122,7 @@ export function commentsBlock(cfg) {
     h('h3', { class: 'cm-title' }, icon('lu:message-square'), cfg.comments.title || 'Comments'),
     slot, list, empty, more);
   empty.hidden = true;
-  const state = { token: '', last: 0 };
+  const state = { token: '', next: '' };
 
   const done = (text) => slot.replaceChildren(h('p', { class: 'cm-note muted' }, text));
   const openForm = () => {
@@ -145,8 +145,8 @@ export function commentsBlock(cfg) {
       const data = await api(`/api/comments${before ? `?before=${before}` : ''}`);
       state.token = data.token;
       list.append(...data.comments.map(item));
-      state.last = data.comments.at(-1)?.at || state.last;
-      more.hidden = !data.more;
+      state.next = data.next;
+      more.hidden = !data.next;
       empty.hidden = list.children.length > 0;
       if (!before) { if (data.canPost) showForm(); else alreadyPosted(); }
     } catch (error) {
@@ -155,7 +155,7 @@ export function commentsBlock(cfg) {
       more.disabled = false;
     }
   };
-  more.addEventListener('click', () => load(state.last));
+  more.addEventListener('click', () => load(state.next));
 
   // Only fetch once the card is close to being seen; most visitors never scroll this far.
   const io = new IntersectionObserver((entries) => {
