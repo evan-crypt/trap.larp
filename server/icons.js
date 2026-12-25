@@ -22,6 +22,8 @@ export const UI_ICONS = [
   'database', 'clipboard-paste', 'message-square', 'lock-open',
 ];
 
+const listIcons = (dir) => new Set(fs.readdirSync(path.join(NM, dir, 'icons')).map((f) => f.replace(/\.svg$/, '')));
+const known = { si: listIcons('simple-icons'), lu: listIcons('lucide-static') };
 const brand = new Map();
 const lucide = new Map();
 
@@ -49,6 +51,7 @@ function loadLucide(name) {
 
 export function iconData(ref) {
   const [kind, name] = String(ref).split(':');
+  if (!Object.hasOwn(known, kind) || !known[kind].has(name)) return null;
   if (kind === 'si') {
     const d = loadBrand(name);
     return d ? { t: 'si', d } : null;

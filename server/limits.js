@@ -3,6 +3,7 @@
 // daily quota). Each server counts on its own, which is plenty to stop a single source.
 import { ipKey } from './analytics.js';
 
+const MAX_HITS = 100000;
 const hits = new Map();
 let prunedAt = 0;
 
@@ -16,6 +17,12 @@ export function allow(name, key, windowMs, max) {
   if (hits.size > 50000 && now - prunedAt > 10e3) {
     prunedAt = now;
     for (const [k, r] of hits) if (now - r.start >= r.windowMs) hits.delete(k);
+  }
+  if (hits.size > MAX_HITS) {
+    for (const k of hits.keys()) {
+      hits.delete(k);
+      if (hits.size <= MAX_HITS * 0.9) break;
+    }
   }
   return { ok: rec.n <= max, retryIn: Math.max(1, Math.ceil((rec.start + windowMs - now) / 1000)) };
 }
