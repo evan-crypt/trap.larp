@@ -23,7 +23,8 @@ export function captchaBox(siteKey, onError) {
       if (!el.isConnected || id != null) return;
       id = api.render(el, {
         sitekey: siteKey,
-        size: el.clientWidth < 300 ? 'compact' : 'flexible',
+        size: el.parentElement.clientWidth < 300 ? 'compact' : 'flexible',
+        theme: 'dark',
         'error-callback': () => { onError(); return true; },
       });
     } catch { onError(); }
