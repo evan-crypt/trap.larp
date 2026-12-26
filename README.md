@@ -138,6 +138,7 @@ Optional variables:
 | --- | --- |
 | `DASHBOARD_PATH` | Moves the dashboard off `/dashboard`, for example `/my-secret-panel` |
 | `MAX_UPLOAD_MB` | Largest file you can upload. Defaults to `25` in Vercel mode |
+| `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` | Add a Cloudflare captcha to the comment form. See [Comment captcha](#comment-captcha) |
 | `SESSION_SECRET` | Extra secret mixed into login cookies; changing it signs you out everywhere |
 | `PUBLIC_URL` | Your site address for link embeds. Picked up automatically on Vercel; only set it if embeds show the wrong domain |
 
@@ -188,9 +189,20 @@ Turn them on in Dashboard → **Comments**. They appear in their own card under 
 - **Who can post:** one comment per IP address. Different addresses on the same home IPv6 network count as one. Deleting a comment doesn't free that address up again, so someone you deleted can't just post again. Each @handle is also locked once it has posted, so nobody else can comment under it. Look-alikes count as the same handle: @MIA, @m1a and @mia_ are all @mia.
 - **What they can post:** a display name (up to 32 characters), an @username (2–24 letters, numbers, `_` or `.`), a message of up to 200 characters, and optionally a picture. Pictures must be PNG, JPEG or WebP and at most 3 MB; GIFs, videos and animated images are refused. The visitor's browser shrinks the picture to 256 × 256 before sending, which also strips hidden data like a photo's location. The server refuses anything over 512 KB after that. Nobody can use your own name or @handle.
 - **Protection:** the server checks every picture's actual contents, not just its name, and refuses huge dimensions. Messages are cleaned of invisible and direction-flipping characters and always shown as plain text, so HTML or scripts in them never run. Each IP gets 5 tries to post every 10 minutes and 30 list loads a minute. The whole site takes at most 60 new comments an hour, in case many addresses flood it at once. A signed form token, a hidden trap field for bots and an origin check stop scripted and cross-site posting.
+- **Captcha (optional):** see [Comment captcha](#comment-captcha) below.
 - **Blocked words:** list words or phrases in Dashboard → **Comments** → **Blocked words**, one per line. A comment is refused if its message, display name or @handle contains one. Matching ignores capitals, accents and fancy fonts (𝓫𝓪𝓭, 𝐁𝐀𝐃, ʙᴀᴅ, ⓑⓐⓓ), and catches look-alike letters from other alphabets, number and symbol swaps (b4d, $), letters split by dots, spaces or emoji (b.a.d, b a d, b🔥a🔥d), and the word hidden inside another word. That last part means blocking "ass" also blocks "class", so choose words that don't appear inside common ones. Emoji can be blocked too. The list is never sent to visitors.
 - **Moderation:** Dashboard → **Comments** lists every comment with a **Delete** button.
 - **Letting someone post again:** click **Let them post again** on their comment, or type their handle under **Handle locks** and click **Unlock**. That handle can then post one more comment, even from an address that already commented, and it locks again right after. Handles aren't passwords, so whoever types an unlocked handle first gets that comment. Only unlock one when its owner is about to post, and use **Lock** if you change your mind.
+
+### Comment captcha
+
+You can ask visitors to pass a [Cloudflare Turnstile](https://www.cloudflare.com/products/turnstile/) check before they post. It's free, and your domain doesn't have to be on Cloudflare.
+
+1. In the Cloudflare dashboard open **Turnstile** and add a widget. Pick **Managed** mode and enter your domain as the hostname, for example `example.com` (this covers `www.example.com` too).
+2. Add both keys to your Vercel or Railway variables: `TURNSTILE_SITE_KEY` (public) and `TURNSTILE_SECRET_KEY` (keep it private).
+3. Redeploy. The captcha is on once both keys are set, and off if you remove them.
+
+If Cloudflare can't be reached, new comments are refused until it's back.
 
 ## Discord setup
 

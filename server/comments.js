@@ -6,6 +6,7 @@ import { store } from './store/index.js';
 import { ipKey } from './analytics.js';
 import { sign, sameSig, isAuthed } from './auth.js';
 import { allow } from './limits.js';
+import { siteKey, checkCaptcha } from './captcha.js';
 import { wordMatcher, handleKey } from './textfold.js';
 
 export const MAX_TEXT = 200;
@@ -202,7 +203,7 @@ publicComments.get('/', wrap(async (req, res) => {
   const [page, mine, toPublic] = await Promise.all([listPage(before), hasCommented(await ipHash(ip)), publicMapper()]);
   const last = page.comments.at(-1)?.at;
   const next = page.more ? `${last}.${pageSig(salt, last)}` : null;
-  res.json({ comments: page.comments.map(toPublic), more: page.more, next, canPost: !mine, token: tokenFor(ip) });
+  res.json({ comments: page.comments.map(toPublic), more: page.more, next, canPost: !mine, token: tokenFor(ip), captcha: siteKey });
 }));
 
 publicComments.get('/avatar/:sig/:name', wrap(async (req, res) => {
@@ -244,6 +245,9 @@ publicComments.post('/', postGate, express.json({ limit: '800kb' }), wrap(async 
   const body = req.body || {};
   if (body.homepage) return deny(res, 400, 'Could not post.'); // honeypot field real visitors never see
   if (!tokenOk(body.token, ip)) return deny(res, 400, 'The form expired or was sent too fast. Reload and try again.');
+  const captcha = await checkCaptcha(body.captcha);
+  if (captcha === 'failed') return deny(res, 400, 'The captcha check failed. Please try it again.');
+  if (captcha === 'down') return deny(res, 503, 'The captcha can\'t be checked right now. Try again later.');
   const limit = await store.hit('comment-post', ip, ...LIMITS.post);
   if (!limit.ok) return deny(res, 429, `Too many tries. Wait ${Math.ceil(limit.retryIn / 60)} min.`, limit.retryIn);
 

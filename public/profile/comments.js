@@ -1,6 +1,7 @@
 // Comments card: the list (loaded when it scrolls into view) and the form to leave one.
 // Everything from the server is inserted as text, never as HTML.
 import { h, icon } from './util.js';
+import { captchaBox } from './captcha.js';
 
 const MAX_TEXT = 200;
 const MAX_BYTES = 3 * 1024 * 1024;
@@ -85,11 +86,12 @@ function form(state, onPosted) {
     count.textContent = `${n}/${MAX_TEXT}`;
     count.classList.toggle('over', n > MAX_TEXT);
   });
+  const captcha = state.captcha ? captchaBox(state.captcha, () => fail('The captcha couldn\'t load. Turn off your ad blocker for this page or try again later.')) : null;
   const submit = h('button', { type: 'submit', class: 'cm-btn' }, 'Post');
   const el = h('form', { class: 'cm-form', novalidate: true },
     h('div', { class: 'cm-row' }, avslot, pick, file),
     h('div', { class: 'cm-row' }, name, username),
-    text, trap,
+    text, trap, captcha?.el,
     h('div', { class: 'cm-row cm-foot' }, count, submit),
     err);
   el.addEventListener('submit', async (e) => {
@@ -97,20 +99,28 @@ function form(state, onPosted) {
     const body = { name: name.value, username: username.value, text: text.value, homepage: trap.value, avatar: avatar?.base64, token: state.token };
     if (!body.name.trim() || !body.username.trim() || !body.text.trim()) return fail('Fill in your name, username and a message.');
     if (chars(body.text.trim()) > MAX_TEXT) return fail(`Messages can be at most ${MAX_TEXT} characters.`);
+    if (captcha && !captcha.token()) {
+      captcha.retry();
+      return fail('Finish the captcha first.');
+    }
+    fail('');
     submit.disabled = true;
     try {
       // The server refuses forms sent within 3 seconds of loading them.
       const wait = 3200 - (Date.now() - Number(String(state.token).split('.')[0]));
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      body.captcha = captcha?.token();
       const posted = await api('/api/comments', { method: 'POST', headers: { 'content-type': 'application/json', 'x-trap-comment': '1' }, body: JSON.stringify(body) });
+      captcha?.remove();
       onPosted(posted);
     } catch (error) {
       fail(error.message);
+      captcha?.reset();
     } finally {
       submit.disabled = false;
     }
   });
-  return el;
+  return { el, captcha };
 }
 
 export function commentsBlock(cfg) {
@@ -126,11 +136,13 @@ export function commentsBlock(cfg) {
 
   const done = (text) => slot.replaceChildren(h('p', { class: 'cm-note muted' }, text));
   const openForm = () => {
-    slot.replaceChildren(form(state, (c) => {
+    const f = form(state, (c) => {
       list.prepend(item(c));
       empty.hidden = true;
       done('Thanks! Your comment is up.');
-    }));
+    });
+    slot.replaceChildren(f.el);
+    f.captcha?.start();
     slot.querySelector('input')?.focus();
   };
   const showForm = () => slot.replaceChildren(h('button', { type: 'button', class: 'cm-btn', onclick: openForm }, 'Leave a comment'));
@@ -144,6 +156,7 @@ export function commentsBlock(cfg) {
     try {
       const data = await api(`/api/comments${before ? `?before=${before}` : ''}`);
       state.token = data.token;
+      state.captcha = data.captcha;
       list.append(...data.comments.map(item));
       state.next = data.next;
       more.hidden = !data.next;

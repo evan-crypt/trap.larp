@@ -17,6 +17,8 @@ export const FIREBASE_CONFIG = anyCase('GOOGLEFIREBASECONFIG') || '';
 // The Firebase user the server signs in as, when GOOGLEFIREBASECONFIG is the web app config.
 export const FIREBASE_EMAIL = (anyCase('FIREBASE_EMAIL') || '').trim();
 export const FIREBASE_PASSWORD = anyCase('FIREBASE_PASSWORD') || '';
+export const TURNSTILE_SITE_KEY = (anyCase('TURNSTILE_SITE_KEY') || '').trim();
+export const TURNSTILE_SECRET_KEY = (anyCase('TURNSTILE_SECRET_KEY') || '').trim();
 export const ON_VERCEL = Boolean(process.env.VERCEL);
 
 export const PORT = Number(process.env.PORT) || 3000;
